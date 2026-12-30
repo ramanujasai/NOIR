@@ -37,6 +37,18 @@ export interface ParsedAudioMetadata {
 export interface LocalImportResult {
   tracks: Track[];
   errors: SourceError[];
+  skipped: number;
+  skippedFiles: string[];
+}
+
+export type LocalTrackAccessState = 'ready' | 'needs_permission' | 'denied' | 'missing';
+
+export function isLocalFilePickerSupported(): boolean {
+  return typeof (globalThis as WindowWithFilePickers).showOpenFilePicker === 'function';
+}
+
+export function isLocalDirectoryPickerSupported(): boolean {
+  return typeof (globalThis as WindowWithFilePickers).showDirectoryPicker === 'function';
 }
 
 export interface LocalAdapterOptions {
@@ -50,11 +62,6 @@ interface DirectoryHandleLike {
   values(): AsyncIterable<FileHandleLike | DirectoryHandleLike>;
 }
 
-interface FileHandleLike extends FileHandleWithPermissions {
-  kind?: 'file' | 'directory';
-  name?: string;
-}
-
 interface WindowWithFilePickers {
   showOpenFilePicker?: (options?: {
     multiple?: boolean;
@@ -63,7 +70,20 @@ interface WindowWithFilePickers {
   showDirectoryPicker?: () => Promise<DirectoryHandleLike>;
 }
 
+interface FileHandleLike extends FileHandleWithPermissions {
+  kind?: 'file' | 'directory';
+  name?: string;
+}
+
 const DEFAULT_PAGE_SIZE = 50;
+
+function getErrorName(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'name' in err) {
+    const name = (err as { name?: unknown }).name;
+    return typeof name === 'string' ? name : '';
+  }
+  return '';
+}
 
 /**
  * Reads genuine binary STREAMINFO metadata from FLAC headers without external dependencies.
@@ -208,9 +228,8 @@ async function collectDirectoryFiles(
     }
     if (typeof asHandle.getFile === 'function') {
       const file = await asHandle.getFile();
-      if (isBrowserSupportedAudioExtension(file.name)) {
-        out.push({ file, handle: asHandle });
-      }
+      // Unsupported files are passed through so the import summary can report them.
+      out.push({ file, handle: asHandle });
     }
   }
 }
@@ -345,12 +364,39 @@ export class LocalSourceAdapter implements MusicSourceAdapter {
     const fileArray = Array.from(files);
     const tracks: Track[] = [];
     const errors: SourceError[] = [];
+    const skippedFiles: string[] = [];
+    const seen = new Set<string>();
 
     for (let i = 0; i < fileArray.length; i += 1) {
       const file = fileArray[i];
       if (!file) continue;
+      const localFileId = buildLocalFileId(file);
+      const handle = handles?.[i];
+
+      if (seen.has(localFileId)) {
+        skippedFiles.push(file.name);
+        continue;
+      }
+
       try {
-        const track = await this.importFile(file, handles?.[i]);
+        const existing = await this.db.getTrack(`local-${localFileId}`);
+        if (existing) {
+          // Duplicate import: keep the existing record. Refresh session access and handle when available.
+          seen.add(localFileId);
+          this.sessionFiles.set(localFileId, file);
+          if (handle) {
+            try {
+              await this.db.saveFileHandle(localFileId, handle);
+            } catch {
+              // Keep the existing stored handle if the new one cannot be saved.
+            }
+          }
+          skippedFiles.push(file.name);
+          continue;
+        }
+
+        const track = await this.importFile(file, handle);
+        seen.add(localFileId);
         tracks.push(track);
       } catch (err) {
         if (typeof err === 'object' && err !== null && 'code' in err && 'sourceId' in err) {
@@ -368,7 +414,7 @@ export class LocalSourceAdapter implements MusicSourceAdapter {
       }
     }
 
-    return { tracks, errors };
+    return { tracks, errors, skipped: skippedFiles.length, skippedFiles };
   }
 
   async pickFiles(): Promise<LocalImportResult> {
@@ -441,6 +487,77 @@ export class LocalSourceAdapter implements MusicSourceAdapter {
     this.sessionFiles.set(localFileId, file);
   }
 
+  /**
+   * Checks whether a local track can be played now without a new user action.
+   * Returns 'needs_permission' when the browser must ask the user again after a reload.
+   */
+  async getTrackAccess(track: Track): Promise<LocalTrackAccessState> {
+    if (!track.localFileId) return 'missing';
+    if (this.sessionFiles.has(track.localFileId)) return 'ready';
+
+    let handle: FileHandleWithPermissions | null;
+    try {
+      handle = await this.db.getFileHandle(track.localFileId);
+    } catch {
+      return 'missing';
+    }
+    if (!handle) return 'missing';
+
+    const permission = await checkFileHandlePermission(handle, 'read');
+    if (permission === 'prompt') return 'needs_permission';
+    if (permission === 'denied') return 'denied';
+
+    try {
+      const file = await handle.getFile();
+      this.sessionFiles.set(track.localFileId, file);
+      return 'ready';
+    } catch (err) {
+      const name = getErrorName(err);
+      if (name === 'NotAllowedError' || name === 'SecurityError') return 'denied';
+      return 'missing';
+    }
+  }
+
+  /**
+   * Requests read permission from a user action and reconnects the file.
+   */
+  async restoreTrackAccess(track: Track): Promise<LocalTrackAccessState> {
+    if (!track.localFileId) return 'missing';
+    if (this.sessionFiles.has(track.localFileId)) return 'ready';
+
+    let handle: FileHandleWithPermissions | null;
+    try {
+      handle = await this.db.getFileHandle(track.localFileId);
+    } catch {
+      return 'missing';
+    }
+    if (!handle) return 'missing';
+
+    let permission = await checkFileHandlePermission(handle, 'read');
+    if (permission === 'prompt') {
+      permission = await requestFileHandlePermission(handle, 'read');
+    }
+    if (permission === 'denied') return 'denied';
+
+    try {
+      const file = await handle.getFile();
+      this.sessionFiles.set(track.localFileId, file);
+      // Drop any old URL so playback resolves to the freshly restored file.
+      this.revokeObjectUrl(track.localFileId);
+      return 'ready';
+    } catch (err) {
+      const name = getErrorName(err);
+      if (name === 'NotAllowedError' || name === 'SecurityError') return 'denied';
+      return 'missing';
+    }
+  }
+
+  /** Clears in-memory session data and object URLs for a removed track. */
+  forgetTrack(localFileId: string): void {
+    this.revokeObjectUrl(localFileId);
+    this.sessionFiles.delete(localFileId);
+  }
+
   async resolvePlayableUrl(track: Track): Promise<string> {
     if (!track.localFileId) {
       if (track.streamUrl) return track.streamUrl;
@@ -481,10 +598,19 @@ export class LocalSourceAdapter implements MusicSourceAdapter {
         file = await handle.getFile();
         this.sessionFiles.set(track.localFileId, file);
       } catch (err) {
+        const name = getErrorName(err);
+        if (name === 'NotAllowedError' || name === 'SecurityError') {
+          throw createSourceError(
+            this.id,
+            'permission_denied',
+            'Read permission for this local file was denied. Restore access or re-import the file.',
+            { retryable: false, cause: err },
+          );
+        }
         throw createSourceError(
           this.id,
           'unavailable',
-          'Stored local file could not be read. It may have been moved or deleted.',
+          'Stored local file could not be read. It may have been moved or deleted. Re-import the file.',
           { retryable: false, cause: err },
         );
       }

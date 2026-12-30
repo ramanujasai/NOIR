@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { IDBFactory } from 'fake-indexeddb';
 import { EmptyState } from '../src/components/common/EmptyState';
 import { ErrorState } from '../src/components/common/ErrorState';
@@ -11,7 +11,8 @@ import { DiscoverView } from '../src/components/views/DiscoverView';
 import { LibraryView } from '../src/components/views/LibraryView';
 import { PlaybackEngine } from '../src/audio/PlaybackEngine';
 import { SourceManager } from '../src/sources/SourceManager';
-import { NoirStore } from '../src/state/useNoirStore';
+import { LocalSourceAdapter } from '../src/sources/localAdapter';
+import { NoirStore, useNoirStore } from '../src/state/useNoirStore';
 import { NoirDatabase } from '../src/storage/db';
 import type { PlaybackState } from '../src/types/library';
 import type { Track } from '../src/types/track';
@@ -195,6 +196,80 @@ describe('NOIR UI components', () => {
     expect(screen.getByText('Your library is empty')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Import audio files/i })).toBeInTheDocument();
 
+    // Without the File System Access API, the import button opens the standard file input.
+    const clickSpy = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined);
+    fireEvent.click(screen.getByRole('button', { name: /Import audio files/i }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    clickSpy.mockRestore();
+
+    store.dispose();
+  });
+
+  it('shows import counts and errors in LibraryView', async () => {
+    const db = new NoirDatabase({ name: 'NOIR_UI_IMPORT_TEST', indexedDB: new IDBFactory() });
+    const adapter = new LocalSourceAdapter({ db, createObjectUrl: () => 'blob:ui/1', revokeObjectUrl: vi.fn() });
+    const sourceManager = new SourceManager();
+    sourceManager.registerSource(adapter);
+    const store = new NoirStore({
+      db,
+      sourceManager,
+      localAdapter: adapter,
+      playbackEngine: new PlaybackEngine({ audioElement: document.createElement('audio'), localAdapter: adapter }),
+    });
+    await store.init();
+    const good = new File([new Uint8Array(64)], 'Good.mp3', { type: 'audio/mpeg' });
+    const bad = new File(['text'], 'Notes.txt', { type: 'text/plain' });
+    await store.importLocalFiles([good, bad, good]);
+
+    render(<LibraryView state={store.getSnapshot()} store={store} />);
+    expect(screen.getByText(/Imported 1.*Skipped 1.*Failed 1/)).toBeInTheDocument();
+    expect(screen.getByText(/Unsupported audio file format/i)).toBeInTheDocument();
+
+    adapter.dispose();
+    store.dispose();
+  });
+
+  it('shows a recovery action for local files that need permission', async () => {
+    const db = new NoirDatabase({ name: 'NOIR_UI_ACCESS_TEST', indexedDB: new IDBFactory() });
+    const adapter = new LocalSourceAdapter({ db, createObjectUrl: () => 'blob:ui/1', revokeObjectUrl: vi.fn() });
+    const sourceManager = new SourceManager();
+    sourceManager.registerSource(adapter);
+    const store = new NoirStore({
+      db,
+      sourceManager,
+      localAdapter: adapter,
+      playbackEngine: new PlaybackEngine({ audioElement: document.createElement('audio'), localAdapter: adapter }),
+    });
+    const track = makeTrack({
+      id: 'local-access',
+      sourceId: 'local',
+      externalId: 'lf-access',
+      localFileId: 'lf-access',
+      streamUrl: undefined,
+    });
+    await db.addTrack(track);
+    const accessSpy = vi.spyOn(adapter, 'getTrackAccess').mockResolvedValue('needs_permission');
+    await store.init();
+
+    function Harness() {
+      const { state } = useNoirStore(store);
+      return <LibraryView state={state} store={store} />;
+    }
+    render(<Harness />);
+    expect(screen.getByText(/1 local file needs attention/i)).toBeInTheDocument();
+    const restoreSpy = vi.spyOn(adapter, 'restoreTrackAccess').mockResolvedValue('ready');
+    fireEvent.click(screen.getByRole('button', { name: /Restore access/i }));
+
+    await waitFor(() => {
+      expect(store.getSnapshot().localTrackAccess[track.id]).toBe('ready');
+    });
+    expect(restoreSpy).toHaveBeenCalledWith(expect.objectContaining({ id: track.id }));
+    expect(accessSpy).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByText(/needs attention/i)).not.toBeInTheDocument();
+    });
+
+    adapter.dispose();
     store.dispose();
   });
 });

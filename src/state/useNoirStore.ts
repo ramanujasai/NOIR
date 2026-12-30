@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import { PlaybackEngine } from '../audio/PlaybackEngine';
 import { NoirDatabase, noirDb } from '../storage/db';
-import { LocalSourceAdapter, type LocalImportResult } from '../sources/localAdapter';
+import {
+  LocalSourceAdapter,
+  type LocalImportResult,
+  type LocalTrackAccessState,
+} from '../sources/localAdapter';
 import { SourceManager, createDefaultSourceManager } from '../sources/SourceManager';
 import type {
   AppView,
@@ -25,12 +29,23 @@ export interface NoirSettingsState {
   shuffle: boolean;
 }
 
+export interface LibraryImportSummary {
+  status: 'idle' | 'importing' | 'done' | 'error';
+  imported: number;
+  skipped: number;
+  failed: number;
+  errors: SourceError[];
+}
+
 export interface NoirStoreState {
   initStatus: InitStatus;
   activeView: AppView;
   // Library
   libraryTracks: Track[];
   libraryLoading: boolean;
+  libraryImport: LibraryImportSummary;
+  /** Access state for local tracks, keyed by track id. */
+  localTrackAccess: Record<string, LocalTrackAccessState>;
   // Discovery / Search
   searchQuery: string;
   searchResults: Track[];
@@ -98,6 +113,7 @@ export class NoirStore {
   private lastRecordedTrackId: string | null = null;
   private lastRecordedAt = 0;
   private disposed = false;
+  private importSeq = 0;
 
   constructor(options: NoirStoreOptions = {}) {
     this.db = options.db ?? noirDb;
@@ -122,6 +138,8 @@ export class NoirStore {
       activeView: 'discover',
       libraryTracks: [],
       libraryLoading: false,
+      libraryImport: { status: 'idle', imported: 0, skipped: 0, failed: 0, errors: [] },
+      localTrackAccess: {},
       searchQuery: '',
       searchResults: [],
       searchLoading: false,
@@ -210,9 +228,11 @@ export class NoirStore {
             ? (settings.sortBy as SearchSortBy)
             : 'relevance';
 
+        const localTrackAccess = await this.checkLocalTrackAccess(library.tracks);
         this.setState({
           initStatus: 'ready',
           libraryTracks: library.tracks,
+          localTrackAccess,
           playlists: library.playlists,
           favorites: library.favorites,
           history: library.history,
@@ -262,11 +282,30 @@ export class NoirStore {
 
   // --- Library Actions ---
 
+  private isLocalTrack = (track: Track): boolean => track.sourceId === 'local' && Boolean(track.localFileId);
+
+  private async checkLocalTrackAccess(tracks: Track[]): Promise<Record<string, LocalTrackAccessState>> {
+    const access: Record<string, LocalTrackAccessState> = {};
+    if (!this.localAdapter) return access;
+    const localTracks = tracks.filter(this.isLocalTrack);
+    await Promise.all(
+      localTracks.map(async (track) => {
+        try {
+          access[track.id] = await this.localAdapter!.getTrackAccess(track);
+        } catch {
+          access[track.id] = 'missing';
+        }
+      }),
+    );
+    return access;
+  }
+
   refreshLibrary = async (): Promise<void> => {
     this.setState({ libraryLoading: true, storageError: null });
     try {
       const tracks = await this.db.getAllTracks();
-      this.setState({ libraryTracks: tracks, libraryLoading: false });
+      const localTrackAccess = await this.checkLocalTrackAccess(tracks);
+      this.setState({ libraryTracks: tracks, localTrackAccess, libraryLoading: false });
     } catch (err) {
       this.setState({
         libraryLoading: false,
@@ -275,7 +314,30 @@ export class NoirStore {
     }
   };
 
-  importLocalFiles = async (files: Iterable<File>): Promise<LocalImportResult> => {
+  private async finishLocalImport(result: LocalImportResult): Promise<LocalImportResult> {
+    const tracks = await this.db.getAllTracks();
+    const localTrackAccess = await this.checkLocalTrackAccess(tracks);
+    this.setState({
+      libraryTracks: tracks,
+      localTrackAccess,
+      libraryLoading: false,
+      libraryImport: {
+        status: result.errors.length > 0 ? 'error' : 'done',
+        imported: result.tracks.length,
+        skipped: result.skipped,
+        failed: result.errors.length,
+        errors: result.errors,
+      },
+      sourceStatuses: this.sourceManager.getAllStatuses(),
+      storageError: null,
+    });
+    return result;
+  }
+
+  private async runLocalImport(
+    run: (adapter: LocalSourceAdapter) => Promise<LocalImportResult>,
+    fallbackMessage: string,
+  ): Promise<LocalImportResult | null> {
     if (!this.localAdapter) {
       const error: SourceError = {
         sourceId: 'local',
@@ -283,35 +345,100 @@ export class NoirStore {
         message: 'Local file adapter is unavailable.',
         retryable: false,
       };
-      this.setState({ storageError: error.message });
-      return { tracks: [], errors: [error] };
+      this.setState({
+        storageError: error.message,
+        libraryImport: { status: 'error', imported: 0, skipped: 0, failed: 1, errors: [error] },
+      });
+      return { tracks: [], errors: [error], skipped: 0, skippedFiles: [] };
     }
 
-    this.setState({ libraryLoading: true, storageError: null });
+    const seq = ++this.importSeq;
+    this.setState({
+      libraryLoading: true,
+      storageError: null,
+      libraryImport: { status: 'importing', imported: 0, skipped: 0, failed: 0, errors: [] },
+    });
     try {
-      const result = await this.localAdapter.importFiles(files);
-      const tracks = await this.db.getAllTracks();
-      this.setState({
-        libraryTracks: tracks,
-        libraryLoading: false,
-        sourceStatuses: this.sourceManager.getAllStatuses(),
-        discoveryErrors: result.errors.length > 0 ? result.errors : this.snapshot.discoveryErrors,
-      });
-      return result;
+      const result = await run(this.localAdapter);
+      if (seq !== this.importSeq || this.disposed) return result;
+      return await this.finishLocalImport(result);
     } catch (err) {
-      const message = formatErrorMessage(err, 'Failed to import local audio files.');
-      this.setState({ libraryLoading: false, storageError: message });
-      throw err;
+      if (seq !== this.importSeq || this.disposed) return null;
+      const message = formatErrorMessage(err, fallbackMessage);
+      if (isSourceError(err) && err.code === 'aborted') {
+        this.setState({
+          libraryLoading: false,
+          libraryImport: { status: 'idle', imported: 0, skipped: 0, failed: 0, errors: [] },
+        });
+        return null;
+      }
+      const error: SourceError = isSourceError(err)
+        ? err
+        : { sourceId: 'local', code: 'unknown', message, retryable: false };
+      this.setState({
+        libraryLoading: false,
+        storageError: message,
+        libraryImport: { status: 'error', imported: 0, skipped: 0, failed: 1, errors: [error] },
+      });
+      return null;
+    }
+  }
+
+  importLocalFiles = async (files: Iterable<File>): Promise<LocalImportResult> => {
+    const result = await this.runLocalImport(
+      (adapter) => adapter.importFiles(files),
+      'Failed to import local audio files.',
+    );
+    return result ?? { tracks: [], errors: [], skipped: 0, skippedFiles: [] };
+  };
+
+  pickLocalFiles = async (): Promise<LocalImportResult | null> => {
+    return this.runLocalImport(
+      (adapter) => adapter.pickFiles(),
+      'Failed to import local audio files.',
+    );
+  };
+
+  pickLocalDirectory = async (): Promise<LocalImportResult | null> => {
+    return this.runLocalImport(
+      (adapter) => adapter.pickDirectory(),
+      'Failed to import local audio folder.',
+    );
+  };
+
+  restoreLocalTrackAccess = async (trackId: string): Promise<LocalTrackAccessState> => {
+    const track = this.snapshot.libraryTracks.find((item) => item.id === trackId);
+    if (!track || !this.localAdapter || !this.isLocalTrack(track)) return 'missing';
+    try {
+      const state = await this.localAdapter.restoreTrackAccess(track);
+      this.setState({
+        localTrackAccess: { ...this.snapshot.localTrackAccess, [trackId]: state },
+        storageError: null,
+      });
+      return state;
+    } catch (err) {
+      this.setState({
+        localTrackAccess: { ...this.snapshot.localTrackAccess, [trackId]: 'missing' },
+        storageError: formatErrorMessage(err, 'Failed to restore file access.'),
+      });
+      return 'missing';
     }
   };
 
   removeLibraryTrack = async (trackId: string): Promise<boolean> => {
     try {
+      const existing = this.snapshot.libraryTracks.find((track) => track.id === trackId);
       const removed = await this.db.deleteTrack(trackId);
       if (removed) {
+        if (existing?.localFileId) {
+          this.localAdapter?.forgetTrack(existing.localFileId);
+        }
         const snapshot = await this.db.getLibrarySnapshot();
+        const localTrackAccess = { ...this.snapshot.localTrackAccess };
+        delete localTrackAccess[trackId];
         this.setState({
           libraryTracks: snapshot.tracks,
+          localTrackAccess,
           favorites: snapshot.favorites,
           playlists: snapshot.playlists,
           storageError: null,

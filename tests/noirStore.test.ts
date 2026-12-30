@@ -335,4 +335,112 @@ describe('NoirStore', () => {
     store.setActiveView('playlists');
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it('reports importing, imported, skipped, and failed counts reactively', async () => {
+    await store.init();
+    const good = new File([new Uint8Array(64)], 'Store - Good.mp3', { type: 'audio/mpeg' });
+    const bad = new File(['text'], 'Store - Bad.txt', { type: 'text/plain' });
+    const result = await store.importLocalFiles([good, bad, good]);
+
+    expect(result.tracks).toHaveLength(1);
+    expect(result.skipped).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    const snap = store.getSnapshot();
+    expect(snap.libraryImport).toMatchObject({ status: 'error', imported: 1, skipped: 1, failed: 1 });
+    expect(snap.libraryImport.errors[0]?.code).toBe('unsupported');
+    expect(snap.libraryTracks).toHaveLength(1);
+    expect(snap.localTrackAccess[snap.libraryTracks[0]!.id]).toBe('ready');
+  });
+
+  it('imports through file and directory pickers and ignores picker cancellation', async () => {
+    await store.init();
+    const wav = new File([new Uint8Array(64)], 'Picker - Song.wav', { type: 'audio/wav' });
+    const pickSpy = vi.spyOn(localAdapter, 'pickFiles');
+
+    pickSpy.mockImplementation(async () => localAdapter.importFiles([wav]));
+    await store.pickLocalFiles();
+    expect(pickSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().libraryImport).toMatchObject({ status: 'done', imported: 1, skipped: 0, failed: 0 });
+    expect(store.getSnapshot().libraryTracks).toHaveLength(1);
+
+    pickSpy.mockRejectedValueOnce(createSourceError('local', 'aborted', 'File selection was cancelled.', { retryable: false }));
+    expect(await store.pickLocalFiles()).toBeNull();
+    expect(store.getSnapshot().libraryImport.status).toBe('idle');
+    expect(store.getSnapshot().libraryLoading).toBe(false);
+
+    const fileHandle = {
+      kind: 'file' as const,
+      name: 'Dir - File.wav',
+      getFile: async () => new File([new Uint8Array(16)], 'Dir - File.wav', { type: 'audio/wav' }),
+      queryPermission: async () => 'granted' as PermissionState,
+      requestPermission: async () => 'granted' as PermissionState,
+    };
+    Object.defineProperty(globalThis, 'showDirectoryPicker', {
+      value: vi.fn().mockResolvedValue({
+        values: () => (async function* () {
+          yield fileHandle;
+        })(),
+      }),
+      configurable: true,
+      writable: true,
+    });
+    vi.spyOn(db, 'saveFileHandle').mockResolvedValue({
+      localFileId: 'mock',
+      handle: {} as never,
+      savedAt: Date.now(),
+    });
+    try {
+      await store.pickLocalDirectory();
+      expect(store.getSnapshot().libraryImport).toMatchObject({ status: 'done', imported: 1 });
+      expect(store.getSnapshot().libraryTracks).toHaveLength(2);
+    } finally {
+      delete (globalThis as { showDirectoryPicker?: unknown }).showDirectoryPicker;
+    }
+  });
+
+  it('marks restored tracks as needing permission and restores access on request', async () => {
+    const track = makeTrack('local-reload', {
+      sourceId: 'local',
+      externalId: 'lf-reload',
+      localFileId: 'lf-reload',
+      streamUrl: undefined,
+    });
+    await db.addTrack(track);
+    const handle = {
+      name: 'reload.wav',
+      kind: 'file' as const,
+      getFile: vi.fn().mockResolvedValue(new File([new Uint8Array(8)], 'reload.wav', { type: 'audio/wav' })),
+      queryPermission: vi.fn().mockResolvedValue('prompt' as PermissionState),
+      requestPermission: vi.fn().mockResolvedValue('granted' as PermissionState),
+    };
+    vi.spyOn(db, 'getFileHandle').mockResolvedValue(handle);
+
+    await store.init();
+    expect(store.getSnapshot().localTrackAccess[track.id]).toBe('needs_permission');
+
+    expect(await store.restoreLocalTrackAccess(track.id)).toBe('ready');
+    expect(handle.requestPermission).toHaveBeenCalledWith({ mode: 'read' });
+    expect(store.getSnapshot().localTrackAccess[track.id]).toBe('ready');
+  });
+
+  it('removes local tracks with their stored handle, session file, and object URL', async () => {
+    await store.init();
+    const file = new File([new Uint8Array(64)], 'Remove - Me.wav', { type: 'audio/wav' });
+    const result = await store.importLocalFiles([file]);
+    const track = result.tracks[0]!;
+    await db.saveFileHandle(track.localFileId!, {
+      name: file.name,
+      kind: 'file',
+    } as never);
+    const url = await localAdapter.resolvePlayableUrl(track);
+    const revokeSpy = vi.spyOn(localAdapter, 'revokeObjectUrl');
+
+    expect(await store.removeLibraryTrack(track.id)).toBe(true);
+    expect(revokeSpy).toHaveBeenCalledWith(track.localFileId);
+    expect(url).toMatch(/^blob:noir-store\//);
+    expect(await db.getTrack(track.id)).toBeNull();
+    expect(await db.getFileHandle(track.localFileId!)).toBeNull();
+    expect(store.getSnapshot().libraryTracks).toEqual([]);
+    expect(store.getSnapshot().localTrackAccess[track.id]).toBeUndefined();
+  });
 });

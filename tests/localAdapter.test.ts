@@ -1,7 +1,11 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { NoirDatabase, type FileHandleWithPermissions } from '../src/storage/db';
-import { LocalSourceAdapter } from '../src/sources/localAdapter';
+import {
+  LocalSourceAdapter,
+  isLocalDirectoryPickerSupported,
+  isLocalFilePickerSupported,
+} from '../src/sources/localAdapter';
 
 function buildMinimalWavFile(name = 'Artist - Signal.wav', sampleRate = 44100, channels = 2, bitDepth = 16): File {
   const dataSize = sampleRate * channels * (bitDepth / 8) * 2; // 2 seconds worth of PCM header
@@ -58,9 +62,11 @@ describe('LocalSourceAdapter', () => {
   let createObjectUrl: ReturnType<typeof vi.fn<(blob: Blob) => string>>;
   let revokeObjectUrl: ReturnType<typeof vi.fn<(url: string) => void>>;
   let adapter: LocalSourceAdapter;
+  let dbFactory: IDBFactory;
 
   beforeEach(() => {
-    db = new NoirDatabase({ name: 'NOIR_LOCAL_TEST', indexedDB: new IDBFactory() });
+    dbFactory = new IDBFactory();
+    db = new NoirDatabase({ name: 'NOIR_LOCAL_TEST', indexedDB: dbFactory });
     let counter = 0;
     createObjectUrl = vi.fn(() => `blob:noir-test/${++counter}`);
     revokeObjectUrl = vi.fn();
@@ -188,5 +194,177 @@ describe('LocalSourceAdapter', () => {
       sourceId: 'local',
       code: 'unsupported',
     });
+    expect(isLocalFilePickerSupported()).toBe(false);
+    expect(isLocalDirectoryPickerSupported()).toBe(false);
+  });
+
+  it('imports multiple files, skips duplicates in a batch and against stored records', async () => {
+    const a = buildMinimalWavFile('Artist A - First.wav');
+    const b = buildMinimalWavFile('Artist B - Second.wav');
+    const first = await adapter.importFiles([a, b, a]);
+    expect(first.tracks).toHaveLength(2);
+    expect(first.errors).toHaveLength(0);
+    expect(first.skipped).toBe(1);
+    expect(first.skippedFiles).toEqual(['Artist A - First.wav']);
+
+    const original = await db.getTrack(first.tracks[0]!.id);
+    const second = await adapter.importFiles([a, b]);
+    expect(second.tracks).toEqual([]);
+    expect(second.errors).toEqual([]);
+    expect(second.skipped).toBe(2);
+    expect(second.skippedFiles).toEqual(['Artist A - First.wav', 'Artist B - Second.wav']);
+
+    const all = await db.getAllTracks('local');
+    expect(all).toHaveLength(2);
+    expect(await db.getTrack(first.tracks[0]!.id)).toEqual(original);
+  });
+
+  it('imports a nested directory, saves handles, and reports unsupported files', async () => {
+    const wav = buildMinimalWavFile('Folder - Nested.wav');
+    const mp3 = new File([new Uint8Array(32)], 'Folder - Lossy.mp3', { type: 'audio/mpeg' });
+    const text = new File(['notes'], 'notes.txt', { type: 'text/plain' });
+
+    const makeFileHandle = (file: File) => ({
+      kind: 'file' as const,
+      name: file.name,
+      getFile: async () => file,
+      queryPermission: async () => 'granted' as PermissionState,
+      requestPermission: async () => 'granted' as PermissionState,
+    });
+    const nestedDir = {
+      values: () => (async function* () {
+        yield makeFileHandle(mp3);
+        yield makeFileHandle(text);
+      })(),
+    };
+    const rootDir = {
+      values: () => (async function* () {
+        yield makeFileHandle(wav) as unknown as { kind: string; name: string; getFile: () => Promise<File> };
+        yield { kind: 'directory', ...nestedDir };
+      })(),
+    };
+
+    const saveHandleSpy = vi.spyOn(db, 'saveFileHandle').mockResolvedValue({
+      localFileId: 'mock',
+      handle: {} as FileHandleWithPermissions,
+      savedAt: Date.now(),
+    });
+    Object.defineProperty(globalThis, 'showDirectoryPicker', {
+      value: vi.fn().mockResolvedValue(rootDir),
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(isLocalDirectoryPickerSupported()).toBe(true);
+      const result = await adapter.pickDirectory();
+      expect(result.tracks).toHaveLength(2);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toMatchObject({ code: 'unsupported' });
+      expect(result.skipped).toBe(0);
+      expect(saveHandleSpy).toHaveBeenCalledTimes(2);
+      expect(saveHandleSpy.mock.calls[0]?.[0]).toBe(result.tracks[0]?.localFileId);
+    } finally {
+      delete (globalThis as { showDirectoryPicker?: unknown }).showDirectoryPicker;
+    }
+  });
+
+  it('checks handle permission after reload and restores access from a user action', async () => {
+    const track = await adapter.importFile(buildMinimalWavFile('Reload - Track.wav'));
+    const restoredFile = buildMinimalWavFile('Reload - Track.wav');
+    const handle: FileHandleWithPermissions = {
+      name: restoredFile.name,
+      kind: 'file',
+      getFile: vi.fn().mockResolvedValue(restoredFile),
+      queryPermission: vi.fn().mockResolvedValue('prompt' as PermissionState),
+      requestPermission: vi.fn().mockResolvedValue('granted' as PermissionState),
+    };
+    vi.spyOn(db, 'getFileHandle').mockResolvedValue(handle);
+
+    const newAdapter = new LocalSourceAdapter({ db, createObjectUrl, revokeObjectUrl });
+    try {
+      expect(await newAdapter.getTrackAccess(track)).toBe('needs_permission');
+      expect(handle.requestPermission).not.toHaveBeenCalled();
+
+      expect(await newAdapter.restoreTrackAccess(track)).toBe('ready');
+      expect(handle.requestPermission).toHaveBeenCalledWith({ mode: 'read' });
+      expect(await newAdapter.getTrackAccess(track)).toBe('ready');
+
+      const url = await newAdapter.resolvePlayableUrl(track);
+      expect(url).toMatch(/^blob:noir-test\//);
+    } finally {
+      newAdapter.dispose();
+    }
+  });
+
+  it('reports denied permission and missing or inaccessible files honestly', async () => {
+    const track = await adapter.importFile(buildMinimalWavFile('Broken - Track.wav'));
+    const deniedHandle: FileHandleWithPermissions = {
+      name: 'Broken - Track.wav',
+      kind: 'file',
+      getFile: vi.fn(),
+      queryPermission: vi.fn().mockResolvedValue('prompt' as PermissionState),
+      requestPermission: vi.fn().mockResolvedValue('denied' as PermissionState),
+    };
+    const handleSpy = vi.spyOn(db, 'getFileHandle').mockResolvedValue(deniedHandle);
+    const newAdapter = new LocalSourceAdapter({ db, createObjectUrl, revokeObjectUrl });
+    try {
+      expect(await newAdapter.getTrackAccess(track)).toBe('needs_permission');
+      expect(await newAdapter.restoreTrackAccess(track)).toBe('denied');
+
+      const missingFileHandle: FileHandleWithPermissions = {
+        name: 'Broken - Track.wav',
+        kind: 'file',
+        getFile: vi.fn().mockRejectedValue(new DOMException('Missing file', 'NotFoundError')),
+        queryPermission: vi.fn().mockResolvedValue('granted' as PermissionState),
+        requestPermission: vi.fn().mockResolvedValue('granted' as PermissionState),
+      };
+      handleSpy.mockResolvedValue(missingFileHandle);
+      expect(await newAdapter.getTrackAccess(track)).toBe('missing');
+      expect(await newAdapter.restoreTrackAccess(track)).toBe('missing');
+
+      handleSpy.mockResolvedValue(null);
+      expect(await newAdapter.getTrackAccess(track)).toBe('missing');
+      expect(await newAdapter.restoreTrackAccess(track)).toBe('missing');
+    } finally {
+      newAdapter.dispose();
+    }
+  });
+
+  it('clears session files and revokes object URLs when a track is forgotten', async () => {
+    const track = await adapter.importFile(buildMinimalWavFile('Forget - Me.wav'));
+    const url = await adapter.resolvePlayableUrl(track);
+    expect(createObjectUrl).toHaveBeenCalledTimes(1);
+
+    adapter.forgetTrack(track.localFileId!);
+    expect(revokeObjectUrl).toHaveBeenCalledWith(url);
+    await expect(adapter.resolvePlayableUrl(track)).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('persists library metadata and handles in IndexedDB without storing blob URLs', async () => {
+    const file = buildMinimalWavFile('Persist - Track.wav');
+    const track = await adapter.importFile(file);
+    const url = await adapter.resolvePlayableUrl(track);
+    await db.saveFileHandle(track.localFileId!, {
+      name: file.name,
+      kind: 'file',
+    } as unknown as FileHandleWithPermissions);
+    adapter.dispose();
+    await db.close();
+
+    const reopenedDb = new NoirDatabase({ name: 'NOIR_LOCAL_TEST', indexedDB: dbFactory });
+    const reloaded = new LocalSourceAdapter({ db: reopenedDb, createObjectUrl, revokeObjectUrl });
+    try {
+      const stored = await reopenedDb.getTrack(track.id);
+      expect(stored?.title).toBe(track.title);
+      expect(stored?.localFileId).toBe(track.localFileId);
+      expect(stored?.streamUrl).toBeUndefined();
+      expect(url).toMatch(/^blob:noir-test\//);
+      expect(JSON.stringify(stored)).not.toContain('noir-test');
+      expect((await reopenedDb.getFileHandle(track.localFileId!))?.name).toBe(file.name);
+      expect(await reloaded.getTrackAccess(stored!)).toBe('missing');
+    } finally {
+      reloaded.dispose();
+      await reopenedDb.close();
+    }
   });
 });
