@@ -1,0 +1,102 @@
+:root {
+  /* Palette */
+  --noir-bg: #090909;
+  --noir-sidebar: #101010;
+  --noir-card: #171717;
+  --noir-card-hover: #202020;
+  --noir-surface-elevated: #141414;
+  --noir-border: #262626;
+  --noir-border-subtle: #1c1c1c;
+  --noir-text: #F5F5F5;
+  --noir-text-secondary: #858585;
+  --noir-text-muted: #5c5c5c;
+  --noir-accent: #D6D6D6;
+  --noir-accent-ink: #090909;
+  --noir-error: #E06C75;
+  --noir-error-bg: #1e1314;
+  --noir-error-border: #422629;
+  --noir-success: #8ABF9A;
+  --noir-warning: #C9B27C;
+  --noir-warning-bg: #191610;
+  --noir-warning-border: #3a3222;
+
+  /* Typography (local system stack — no external font dependency) */
+  --noir-font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --noir-font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --noir-text-xs: 0.6875rem;   /* 11px */
+  --noir-text-sm: 0.75rem;     /* 12px */
+  --noir-text-base: 0.875rem;  /* 14px */
+  --noir-text-md: 1rem;        /* 16px */
+  --noir-text-lg: 1.25rem;     /* 20px */
+  --noir-text-xl: 1.75rem;     /* 28px */
+  --noir-text-2xl: 2.5rem;     /* 40px */
+
+  --noir-weight-regular: 400;
+  --noir-weight-medium: 500;
+  --noir-weight-semibold: 600;
+  --noir-weight-bold: 700;
+
+  --noir-leading-tight: 1.2;
+  --noir-leading-normal: 1.5;
+  --noir-leading-relaxed: 1.65;
+
+  /* Spacing */
+  --noir-space-1: 0.25rem;
+  --noir-space-2: 0.5rem;
+  --noir-space-3: 0.75rem;
+  --noir-space-4: 1rem;
+  --noir-space-5: 1.25rem;
+  --noir-space-6: 1.5rem;
+  --noir-space-8: 2rem;
+  --noir-space-10: 2.5rem;
+  --noir-space-12: 3rem;
+
+  /* Layout dimensions */
+  --noir-sidebar-width: 232px;
+  --noir-sidebar-compact: 72px;
+  --noir-topbar-height: 60px;
+  --noir-player-height: 80px;
+  --noir-mobile-nav-height: 58px;
+  --noir-content-max-width: 1280px;
+
+  /* Radii (restrained, minimalist) */
+  --noir-radius-xs: 2px;
+  --noir-radius-sm: 4px;
+  --noir-radius-md: 6px;
+  --noir-radius-lg: 8px;
+  --noir-radius-full: 9999px;
+
+  /* Subtle elevation (no large glows) */
+  --noir-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --noir-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.55);
+
+  /* Transitions */
+  --noir-ease: cubic-bezier(0.2, 0, 0, 1);
+  --noir-transition-fast: 140ms var(--noir-ease);
+  --noir-transition-base: 200ms var(--noir-ease);
+
+  /* Z-index layers */
+  --noir-z-base: 1;
+  --noir-z-topbar: 20;
+  --noir-z-sidebar: 30;
+  --noir-z-player: 40;
+  --noir-z-drawer: 50;
+  --noir-z-menu: 60;
+  --noir-z-modal: 80;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --noir-transition-fast: 0ms;
+    --noir-transition-base: 0ms;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
