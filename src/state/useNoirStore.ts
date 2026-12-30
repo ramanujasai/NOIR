@@ -760,6 +760,12 @@ export class NoirStore {
       this.setState({ storageError: null });
     }
   };
+
+  reportStorageError = (message: string): void => {
+    const trimmed = message.trim();
+    if (!trimmed || this.snapshot.storageError === trimmed) return;
+    this.setState({ storageError: trimmed });
+  };
 }
 
 export function createNoirStore(options?: NoirStoreOptions): NoirStore {

@@ -3,6 +3,7 @@ import { AlertCircle, Compass, Grid, List, Search } from 'lucide-react';
 import type { NoirStore, NoirStoreState } from '../../state/useNoirStore';
 import type { SearchSortBy } from '../../types/source';
 import type { SourceId } from '../../types/track';
+import { handleStoreAction } from '../../utils/async';
 import { Button } from '../common/Button';
 import { EmptyState } from '../common/EmptyState';
 import { ErrorState } from '../common/ErrorState';
@@ -36,7 +37,7 @@ export function DiscoverView({ state, store }: DiscoverViewProps) {
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    void store.search(state.searchQuery, { page: 1 });
+    handleStoreAction(store.search(state.searchQuery, { page: 1 }), store, 'Failed to search music sources.');
   }
 
   return (
@@ -97,7 +98,7 @@ export function DiscoverView({ state, store }: DiscoverViewProps) {
           type="button"
           className={['noir-chip', state.losslessOnly ? 'is-active' : ''].filter(Boolean).join(' ')}
           aria-pressed={state.losslessOnly}
-          onClick={() => void store.setLosslessOnly(!state.losslessOnly)}
+          onClick={() => handleStoreAction(store.setLosslessOnly(!state.losslessOnly), store, 'Failed to save filter preference.')}
         >
           Lossless only
         </button>
@@ -106,7 +107,7 @@ export function DiscoverView({ state, store }: DiscoverViewProps) {
           className="noir-select"
           aria-label="Sort results"
           value={state.sortBy}
-          onChange={(event) => void store.setSortBy(event.target.value as SearchSortBy)}
+          onChange={(event) => handleStoreAction(store.setSortBy(event.target.value as SearchSortBy), store, 'Failed to save sort preference.')}
         >
           <option value="relevance">Sort: Provider order</option>
           <option value="quality">Sort: Audio quality</option>
@@ -147,11 +148,13 @@ export function DiscoverView({ state, store }: DiscoverViewProps) {
           playing={state.playback.status === 'playing'}
           favorites={state.favorites}
           playlists={state.playlists}
-          onPlay={(track, queue) => void store.playTrack(track, queue)}
-          onToggleFavorite={(id) => void store.toggleFavorite(id)}
+          onPlay={(track, queue) => handleStoreAction(store.playTrack(track, queue), store, 'Failed to play track.')}
+          onToggleFavorite={(id) => handleStoreAction(store.toggleFavorite(id), store, 'Failed to update favourites.')}
           onAddNext={(track) => store.addNext(track)}
           onAddToQueue={(track) => store.addToQueue(track)}
-          onAddToPlaylist={(playlistId, track) => void store.addTrackToPlaylist(playlistId, track)}
+          onAddToPlaylist={(playlistId, track) =>
+            handleStoreAction(store.addTrackToPlaylist(playlistId, track), store, 'Failed to add track to playlist.')
+          }
         />
       ) : (
         <TrackGrid
@@ -160,11 +163,13 @@ export function DiscoverView({ state, store }: DiscoverViewProps) {
           playing={state.playback.status === 'playing'}
           favorites={state.favorites}
           playlists={state.playlists}
-          onPlay={(track, queue) => void store.playTrack(track, queue)}
-          onToggleFavorite={(id) => void store.toggleFavorite(id)}
+          onPlay={(track, queue) => handleStoreAction(store.playTrack(track, queue), store, 'Failed to play track.')}
+          onToggleFavorite={(id) => handleStoreAction(store.toggleFavorite(id), store, 'Failed to update favourites.')}
           onAddNext={(track) => store.addNext(track)}
           onAddToQueue={(track) => store.addToQueue(track)}
-          onAddToPlaylist={(playlistId, track) => void store.addTrackToPlaylist(playlistId, track)}
+          onAddToPlaylist={(playlistId, track) =>
+            handleStoreAction(store.addTrackToPlaylist(playlistId, track), store, 'Failed to add track to playlist.')
+          }
         />
       )}
 
@@ -173,7 +178,13 @@ export function DiscoverView({ state, store }: DiscoverViewProps) {
           <Button
             variant="secondary"
             disabled={state.searchLoading}
-            onClick={() => void store.search(state.searchQuery, { page: state.searchPage + 1 })}
+            onClick={() =>
+              handleStoreAction(
+                store.search(state.searchQuery, { page: state.searchPage + 1 }),
+                store,
+                'Failed to load more results.',
+              )
+            }
           >
             {state.searchLoading ? 'Loading...' : 'Load more'}
           </Button>

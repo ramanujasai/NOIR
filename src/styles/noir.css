@@ -618,7 +618,10 @@ textarea {
 
 .noir-queue-backdrop {
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--noir-player-height);
   z-index: var(--noir-z-drawer);
   background: rgba(0, 0, 0, 0.5);
   display: flex;
@@ -627,7 +630,7 @@ textarea {
 
 .noir-queue-panel {
   width: min(380px, 100vw);
-  height: calc(100vh - var(--noir-player-height));
+  height: 100%;
   background-color: var(--noir-sidebar);
   border-left: 1px solid var(--noir-border);
   display: flex;
@@ -982,9 +985,33 @@ textarea {
   .noir-player {
     grid-column: 1;
     grid-row: 2;
-    grid-template-columns: minmax(0, 1fr) auto;
-    padding: var(--noir-space-2) var(--noir-space-4);
-    gap: var(--noir-space-3);
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    height: var(--noir-mobile-player-height);
+    padding: 0 var(--noir-space-3);
+    gap: var(--noir-space-2);
+    align-items: center;
+  }
+
+  .noir-player-center {
+    flex-direction: row;
+    gap: 0;
+  }
+
+  .noir-player-controls {
+    gap: 2px;
+  }
+
+  .noir-player-controls .noir-icon-btn:first-child,
+  .noir-player-controls .noir-icon-btn:last-child {
+    display: none;
+  }
+
+  .noir-player-right {
+    gap: 0;
+  }
+
+  .noir-queue-backdrop {
+    bottom: calc(var(--noir-mobile-player-height) + var(--noir-mobile-nav-height));
   }
 
   .noir-progress {

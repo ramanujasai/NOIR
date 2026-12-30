@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { NoirStore, NoirStoreState } from '../../state/useNoirStore';
 import type { SourceId } from '../../types/track';
+import { handleStoreAction } from '../../utils/async';
 import { Button } from '../common/Button';
-import { ErrorState } from '../common/ErrorState';
 import { Modal } from '../common/Modal';
 
 const SOURCE_LABELS: Record<SourceId, string> = {
@@ -27,10 +27,6 @@ export function SettingsView({ state, store }: SettingsViewProps) {
         <p className="noir-muted">Playback preferences, source status, and local data controls.</p>
       </div>
 
-      {state.storageError ? (
-        <ErrorState message={state.storageError} onDismiss={() => store.clearStorageError()} />
-      ) : null}
-
       <div className="noir-settings-grid">
         <section className="noir-setting-card">
           <h2 className="noir-section-title">Playback</h2>
@@ -46,7 +42,9 @@ export function SettingsView({ state, store }: SettingsViewProps) {
               max={1}
               step={0.01}
               value={state.playback.volume}
-              onChange={(event) => void store.setVolume(Number(event.target.value))}
+              onChange={(event) =>
+                handleStoreAction(store.setVolume(Number(event.target.value)), store, 'Failed to update volume.')
+              }
             />
           </div>
 
@@ -56,7 +54,13 @@ export function SettingsView({ state, store }: SettingsViewProps) {
               id="settings-rate"
               className="noir-select"
               value={state.playback.playbackRate ?? 1}
-              onChange={(event) => void store.setPlaybackRate(Number(event.target.value))}
+              onChange={(event) =>
+                handleStoreAction(
+                  store.setPlaybackRate(Number(event.target.value)),
+                  store,
+                  'Failed to update playback speed.',
+                )
+              }
             >
               <option value={0.75}>0.75×</option>
               <option value={1}>1.0×</option>
@@ -72,7 +76,13 @@ export function SettingsView({ state, store }: SettingsViewProps) {
               type="button"
               className={['noir-chip', state.losslessOnly ? 'is-active' : ''].filter(Boolean).join(' ')}
               aria-pressed={state.losslessOnly}
-              onClick={() => void store.setLosslessOnly(!state.losslessOnly)}
+              onClick={() =>
+                handleStoreAction(
+                  store.setLosslessOnly(!state.losslessOnly),
+                  store,
+                  'Failed to save lossless filter preference.',
+                )
+              }
             >
               {state.losslessOnly ? 'Enabled' : 'Disabled'}
             </button>
@@ -129,7 +139,11 @@ export function SettingsView({ state, store }: SettingsViewProps) {
           <Button
             variant="danger"
             onClick={() => {
-              void store.clearHistory().finally(() => setConfirmClearOpen(false));
+              handleStoreAction(
+                store.clearHistory().finally(() => setConfirmClearOpen(false)),
+                store,
+                'Failed to clear listening history.',
+              );
             }}
           >
             Clear history

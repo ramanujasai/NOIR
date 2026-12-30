@@ -1,9 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
 import { Library, Search, Upload } from 'lucide-react';
 import type { NoirStore, NoirStoreState } from '../../state/useNoirStore';
+import { handleStoreAction } from '../../utils/async';
 import { Button } from '../common/Button';
 import { EmptyState } from '../common/EmptyState';
-import { ErrorState } from '../common/ErrorState';
 import { Input } from '../common/Input';
 import { LoadingState } from '../common/LoadingState';
 import { TrackList } from '../tracks/TrackList';
@@ -49,16 +49,12 @@ export function LibraryView({ state, store }: LibraryViewProps) {
           onChange={(event) => {
             const files = event.target.files;
             if (files && files.length > 0) {
-              void store.importLocalFiles(files);
+              handleStoreAction(store.importLocalFiles(files), store, 'Failed to import local audio files.');
             }
             event.target.value = '';
           }}
         />
       </div>
-
-      {state.storageError ? (
-        <ErrorState message={state.storageError} onDismiss={() => store.clearStorageError()} />
-      ) : null}
 
       {state.libraryTracks.length > 0 ? (
         <Input
@@ -96,12 +92,14 @@ export function LibraryView({ state, store }: LibraryViewProps) {
           playing={state.playback.status === 'playing'}
           favorites={state.favorites}
           playlists={state.playlists}
-          onPlay={(track, queue) => void store.playTrack(track, queue)}
-          onToggleFavorite={(id) => void store.toggleFavorite(id)}
+          onPlay={(track, queue) => handleStoreAction(store.playTrack(track, queue), store, 'Failed to play track.')}
+          onToggleFavorite={(id) => handleStoreAction(store.toggleFavorite(id), store, 'Failed to update favourites.')}
           onAddNext={(track) => store.addNext(track)}
           onAddToQueue={(track) => store.addToQueue(track)}
-          onAddToPlaylist={(playlistId, track) => void store.addTrackToPlaylist(playlistId, track)}
-          onRemove={(id) => void store.removeLibraryTrack(id)}
+          onAddToPlaylist={(playlistId, track) =>
+            handleStoreAction(store.addTrackToPlaylist(playlistId, track), store, 'Failed to add track to playlist.')
+          }
+          onRemove={(id) => handleStoreAction(store.removeLibraryTrack(id), store, 'Failed to remove track.')}
         />
       )}
     </div>

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { ListMusic, Plus, Trash2 } from 'lucide-react';
 import type { NoirStore, NoirStoreState } from '../../state/useNoirStore';
+import { handleStoreAction } from '../../utils/async';
 import { Button } from '../common/Button';
 import { EmptyState } from '../common/EmptyState';
 import { IconButton } from '../common/IconButton';
@@ -27,10 +28,16 @@ export function PlaylistsView({ state, store }: PlaylistsViewProps) {
   async function handleCreate(event: FormEvent) {
     event.preventDefault();
     if (!name.trim()) return;
-    await store.createPlaylist(name.trim(), description.trim() || undefined);
-    setName('');
-    setDescription('');
-    setModalOpen(false);
+    try {
+      await store.createPlaylist(name.trim(), description.trim() || undefined);
+      setName('');
+      setDescription('');
+      setModalOpen(false);
+    } catch (error) {
+      if (!store.getSnapshot().storageError) {
+        store.reportStorageError(error instanceof Error ? error.message : 'Failed to create playlist.');
+      }
+    }
   }
 
   return (
@@ -88,7 +95,7 @@ export function PlaylistsView({ state, store }: PlaylistsViewProps) {
             </div>
             <IconButton
               label={`Delete playlist ${selected.name}`}
-              onClick={() => void store.deletePlaylist(selected.id)}
+              onClick={() => handleStoreAction(store.deletePlaylist(selected.id), store, 'Failed to delete playlist.')}
             >
               <Trash2 size={16} />
             </IconButton>
@@ -106,18 +113,28 @@ export function PlaylistsView({ state, store }: PlaylistsViewProps) {
               playing={state.playback.status === 'playing'}
               favorites={state.favorites}
               playlists={state.playlists}
-              onPlay={(track, queue) => void store.playTrack(track, queue)}
-              onToggleFavorite={(id) => void store.toggleFavorite(id)}
+              onPlay={(track, queue) => handleStoreAction(store.playTrack(track, queue), store, 'Failed to play track.')}
+              onToggleFavorite={(id) => handleStoreAction(store.toggleFavorite(id), store, 'Failed to update favourites.')}
               onAddNext={(track) => store.addNext(track)}
               onAddToQueue={(track) => store.addToQueue(track)}
-              onRemove={(trackId) => void store.removeTrackFromPlaylist(selected.id, trackId)}
+              onRemove={(trackId) =>
+                handleStoreAction(
+                  store.removeTrackFromPlaylist(selected.id, trackId),
+                  store,
+                  'Failed to remove track from playlist.',
+                )
+              }
             />
           )}
         </section>
       ) : null}
 
       <Modal open={modalOpen} title="Create playlist" onClose={() => setModalOpen(false)}>
-        <form onSubmit={(event) => void handleCreate(event)} className="noir-section" style={{ gap: 12 }}>
+        <form
+          onSubmit={(event) => handleStoreAction(handleCreate(event), store, 'Failed to create playlist.')}
+          className="noir-section"
+          style={{ gap: 12 }}
+        >
           <Input
             placeholder="Playlist name"
             value={name}

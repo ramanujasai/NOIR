@@ -1,5 +1,6 @@
 import { Heart } from 'lucide-react';
 import type { NoirStore, NoirStoreState } from '../../state/useNoirStore';
+import { handleStoreAction } from '../../utils/async';
 import { EmptyState } from '../common/EmptyState';
 import { TrackList } from '../tracks/TrackList';
 
@@ -34,11 +35,13 @@ export function FavoritesView({ state, store }: FavoritesViewProps) {
           playing={state.playback.status === 'playing'}
           favorites={state.favorites}
           playlists={state.playlists}
-          onPlay={(track, queue) => void store.playTrack(track, queue)}
-          onToggleFavorite={(id) => void store.toggleFavorite(id)}
+          onPlay={(track, queue) => handleStoreAction(store.playTrack(track, queue), store, 'Failed to play track.')}
+          onToggleFavorite={(id) => handleStoreAction(store.toggleFavorite(id), store, 'Failed to update favourites.')}
           onAddNext={(track) => store.addNext(track)}
           onAddToQueue={(track) => store.addToQueue(track)}
-          onAddToPlaylist={(playlistId, track) => void store.addTrackToPlaylist(playlistId, track)}
+          onAddToPlaylist={(playlistId, track) =>
+            handleStoreAction(store.addTrackToPlaylist(playlistId, track), store, 'Failed to add track to playlist.')
+          }
         />
       )}
     </div>

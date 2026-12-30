@@ -12,6 +12,7 @@ import { LibraryView } from './components/views/LibraryView';
 import { PlaylistsView } from './components/views/PlaylistsView';
 import { SettingsView } from './components/views/SettingsView';
 import { noirStore, useNoirStore, type NoirStore } from './state/useNoirStore';
+import { handleStoreAction } from './utils/async';
 
 export interface AppProps {
   store?: NoirStore;
@@ -22,7 +23,7 @@ function NoirAppShell({ store = noirStore }: AppProps) {
   const [queueOpen, setQueueOpen] = useState(false);
 
   useEffect(() => {
-    void store.init();
+    handleStoreAction(store.init(), store, 'Failed to initialize NOIR.');
   }, [store]);
 
   function renderView() {
@@ -54,13 +55,13 @@ function NoirAppShell({ store = noirStore }: AppProps) {
         playback={state.playback}
         queueOpen={queueOpen}
         onToggleQueue={() => setQueueOpen((prev) => !prev)}
-        onTogglePlayPause={() => void store.togglePlayPause()}
-        onPrevious={() => void store.playPrevious()}
-        onNext={() => void store.playNext()}
+        onTogglePlayPause={() => handleStoreAction(store.togglePlayPause(), store, 'Failed to toggle playback.')}
+        onPrevious={() => handleStoreAction(store.playPrevious(), store, 'Failed to play previous track.')}
+        onNext={() => handleStoreAction(store.playNext(), store, 'Failed to play next track.')}
         onSeek={(positionSec) => store.seek(positionSec)}
-        onVolumeChange={(volume) => void store.setVolume(volume)}
+        onVolumeChange={(volume) => handleStoreAction(store.setVolume(volume), store, 'Failed to update volume.')}
         onToggleMute={() => store.toggleMute()}
-        onToggleShuffle={() => void store.setShuffle(!state.playback.shuffle)}
+        onToggleShuffle={() => handleStoreAction(store.setShuffle(!state.playback.shuffle), store, 'Failed to update shuffle mode.')}
         onCycleRepeat={() => {
           const next =
             state.playback.repeat === 'off'
@@ -68,14 +69,17 @@ function NoirAppShell({ store = noirStore }: AppProps) {
               : state.playback.repeat === 'all'
                 ? 'one'
                 : 'off';
-          void store.setRepeatMode(next);
+          handleStoreAction(store.setRepeatMode(next), store, 'Failed to update repeat mode.');
         }}
       >
         {state.initStatus === 'error' ? (
           <div className="noir-section">
             <ErrorState message={state.storageError ?? 'Failed to initialize NOIR storage.'} />
             <div>
-              <Button variant="primary" onClick={() => void store.init()}>
+              <Button
+                variant="primary"
+                onClick={() => handleStoreAction(store.init(), store, 'Failed to initialize NOIR.')}
+              >
                 Retry initialization
               </Button>
             </div>
@@ -84,6 +88,9 @@ function NoirAppShell({ store = noirStore }: AppProps) {
           <LoadingState message="Initializing NOIR..." />
         ) : (
           <>
+            {state.storageError ? (
+              <ErrorState message={state.storageError} onDismiss={() => store.clearStorageError()} />
+            ) : null}
             {state.playback.error ? (
               <ErrorState message={`Playback error: ${state.playback.error.message}`} />
             ) : null}
@@ -97,7 +104,7 @@ function NoirAppShell({ store = noirStore }: AppProps) {
         queue={state.playback.queue}
         currentIndex={state.playback.currentIndex}
         onClose={() => setQueueOpen(false)}
-        onPlayTrack={(track) => void store.playTrack(track)}
+        onPlayTrack={(track) => handleStoreAction(store.playTrack(track), store, 'Failed to play track.')}
         onRemoveTrack={(trackId) => store.removeFromQueue(trackId)}
         onClearQueue={() => store.clearQueue()}
       />

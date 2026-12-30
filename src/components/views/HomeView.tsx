@@ -1,6 +1,7 @@
 import { Compass, Heart, History, Library } from 'lucide-react';
 import type { NoirStore, NoirStoreState } from '../../state/useNoirStore';
 import type { Track } from '../../types/track';
+import { handleStoreAction } from '../../utils/async';
 import { Button } from '../common/Button';
 import { EmptyState } from '../common/EmptyState';
 import { TrackList } from '../tracks/TrackList';
@@ -62,11 +63,13 @@ export function HomeView({ state, store }: HomeViewProps) {
             playing={state.playback.status === 'playing'}
             favorites={state.favorites}
             playlists={state.playlists}
-            onPlay={(track, queue) => void store.playTrack(track, queue)}
-            onToggleFavorite={(id) => void store.toggleFavorite(id)}
+            onPlay={(track, queue) => handleStoreAction(store.playTrack(track, queue), store, 'Failed to play track.')}
+            onToggleFavorite={(id) => handleStoreAction(store.toggleFavorite(id), store, 'Failed to update favourites.')}
             onAddNext={(track) => store.addNext(track)}
             onAddToQueue={(track) => store.addToQueue(track)}
-            onAddToPlaylist={(playlistId, track) => void store.addTrackToPlaylist(playlistId, track)}
+            onAddToPlaylist={(playlistId, track) =>
+              handleStoreAction(store.addTrackToPlaylist(playlistId, track), store, 'Failed to add track to playlist.')
+            }
           />
         )}
       </section>
@@ -85,11 +88,13 @@ export function HomeView({ state, store }: HomeViewProps) {
             playing={state.playback.status === 'playing'}
             favorites={state.favorites}
             playlists={state.playlists}
-            onPlay={(track, queue) => void store.playTrack(track, queue)}
-            onToggleFavorite={(id) => void store.toggleFavorite(id)}
+            onPlay={(track, queue) => handleStoreAction(store.playTrack(track, queue), store, 'Failed to play track.')}
+            onToggleFavorite={(id) => handleStoreAction(store.toggleFavorite(id), store, 'Failed to update favourites.')}
             onAddNext={(track) => store.addNext(track)}
             onAddToQueue={(track) => store.addToQueue(track)}
-            onAddToPlaylist={(playlistId, track) => void store.addTrackToPlaylist(playlistId, track)}
+            onAddToPlaylist={(playlistId, track) =>
+              handleStoreAction(store.addTrackToPlaylist(playlistId, track), store, 'Failed to add track to playlist.')
+            }
           />
         </section>
       ) : null}
